@@ -135,7 +135,7 @@ echo [VIctory LITE] Translation summary above. Unsupported shaders, if any, are 
 :precompile_done
 if defined VICTORY_PRECOMPILE_EXPECTED del "%VICTORY_PRECOMPILE_EXPECTED%" >nul 2>&1
 set "VICTORY_PIPELINE_BOOK=1"
-if exist "%VICTORY_CACHE_DIR%\shaders\pipelines\known-pipelines.bin" (
+if exist "%VICTORY_CACHE_DIR%\pipelines\host-pipelines.bin" (
   echo [VIctory LITE] Warming pipelines recorded during earlier runs.
   "%runner%" warm --jobs 2
   if errorlevel 1 echo [VIctory LITE] Some pipeline variants need compilation during play.
