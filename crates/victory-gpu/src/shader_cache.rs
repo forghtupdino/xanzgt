@@ -107,6 +107,12 @@ fn build() -> [u8; 32] {
     for value in victory_shader::emit::host_settings() {
         hash.update(&value.to_le_bytes());
     }
+    if let Some(host) = crate::host::host() {
+        hash.update(&host.driver().to_le_bytes());
+        for value in host.adapter_identity() {
+            hash.update(&value.to_le_bytes());
+        }
+    }
     *hash.finalize().as_bytes()
 }
 
@@ -120,11 +126,30 @@ pub(crate) fn translation() -> [u8; 32] {
 /// not translate. The host is opened first, as a run does: what the card
 /// can do decides the form of some programs.
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
-    let _ = crate::host::host();
-    let misses = MISSES.load(Ordering::Relaxed);
-    host_shader(container)?;
-    // (Counts other threads' misses too: the caller only adds them up.)
-    Ok(MISSES.load(Ordering::Relaxed) == misses)
+    crate::host::host().ok_or_else(|| "D3D12 host device is unavailable".to_owned())?;
+    let cache = CACHE.get().ok_or_else(|| "shader cache is unavailable".to_owned())?;
+    let converter = Translate { translate: translate_timed, ran: AtomicBool::new(false) };
+    for _ in 0..2 {
+        let path = cache
+            .get_or_convert_with_prefix(&converter, &build(), container)
+            .map_err(|e| format!("{e:#}"))?;
+        match std::fs::read(&path).ok().and_then(|bytes| decode(&bytes)) {
+            Some(_) => {
+                let compiled = converter.ran.load(Ordering::Relaxed);
+                if compiled {
+                    MISSES.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    HITS.fetch_add(1, Ordering::Relaxed);
+                }
+                return Ok(!compiled);
+            }
+            None => {
+                tracing::warn!(path = %path.display(), "removing invalid shader cache entry during precompile");
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    Err("shader translation did not produce a valid persistent cache entry".into())
 }
 
 /// The translation of a console shader container, from the cache when

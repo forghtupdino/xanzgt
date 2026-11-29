@@ -939,8 +939,10 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
 
 /// Saves the pipeline cache now if anything was added (at the end of a run).
 #[cfg(windows)]
-pub fn save_pipeline_cache() {
-    library::save(true);
+pub fn save_pipeline_cache() -> bool {
+    let saved = library::save(true);
+    let recorded = known::flush();
+    saved && recorded
 }
 
 #[cfg(test)]

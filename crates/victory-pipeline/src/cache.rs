@@ -98,7 +98,7 @@ impl Cache {
         std::fs::create_dir_all(dir)?;
         // Write-then-rename so readers never see partial output.
         let (tmp, mut file) = tempfile_in(dir)?;
-        let written = file.write_all(&output);
+        let written = file.write_all(&output).and_then(|()| file.sync_all());
         drop(file);
         let published = written.and_then(|()| match std::fs::rename(&tmp, &path) {
             Ok(()) => Ok(()),
@@ -181,6 +181,24 @@ mod tests {
         let b = cache.get_or_convert(&conv, b"abc").unwrap();
         assert_eq!(a, b);
         assert_eq!(std::fs::read(&a).unwrap(), b"ABC");
+        assert_eq!(conv.runs.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn interrupted_staging_file_is_ignored_and_next_request_resumes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Cache::open(tmp.path().join("cache")).unwrap();
+        let conv = Upper { version: 1, runs: AtomicUsize::new(0) };
+        let key = CacheKey::new(&conv, b"shader");
+        let final_path = cache.path_for(&key);
+        std::fs::create_dir_all(final_path.parent().unwrap()).unwrap();
+        std::fs::write(final_path.parent().unwrap().join(".tmp-interrupted"), b"part").unwrap();
+
+        let published = cache.get_or_convert(&conv, b"shader").unwrap();
+        assert_eq!(std::fs::read(&published).unwrap(), b"SHADER");
+        assert_eq!(conv.runs.load(Ordering::Relaxed), 1);
+        assert!(final_path.parent().unwrap().join(".tmp-interrupted").exists());
+        assert_eq!(cache.get_or_convert(&conv, b"shader").unwrap(), published);
         assert_eq!(conv.runs.load(Ordering::Relaxed), 1);
     }
 

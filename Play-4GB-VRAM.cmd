@@ -48,6 +48,7 @@ if not exist "%VICTORY_GAME_DIR%\game_scarlett_master.exe" (
 echo [VIctory LITE] Saved game folder path for future launches.
 
 :have_game_dir
+for %%D in ("%VICTORY_GAME_DIR%") do set "VICTORY_GAME_DIR=%%~fD"
 echo [VIctory LITE] Game folder: "%VICTORY_GAME_DIR%"
 
 set "runner=%~dp0target\release\victory.exe"
@@ -85,16 +86,59 @@ if not exist "%runner%" (
 :have_runner
 if not defined VICTORY_CACHE_DIR set "VICTORY_CACHE_DIR=%LOCALAPPDATA%\VIctory\cache-pareto"
 if not defined VICTORY_PRECOMPILE_SHADERS set "VICTORY_PRECOMPILE_SHADERS=1"
-if /i not "%VICTORY_PRECOMPILE_SHADERS%"=="0" if not exist "%VICTORY_CACHE_DIR%\shaders" (
-  echo [VIctory LITE] Precompiling supported shader translations before first play.
-  echo [VIctory LITE] This can take several minutes on a cold cache.
-  "%runner%" shaders "%VICTORY_GAME_DIR%"
-  if errorlevel 1 (
-    echo [ERROR] Shader precompile failed. Fix the reported error or set VICTORY_PRECOMPILE_SHADERS=0 to continue without it. 1>&2
-    pause
-    exit /b 1
-  )
-  echo [VIctory LITE] Translation summary above. Unsupported shaders, if any, are reported by hash.
+set "VICTORY_PRECOMPILE_EXPECTED="
+if /i "%VICTORY_PRECOMPILE_SHADERS%"=="0" goto :precompile_done
+if not exist "%VICTORY_CACHE_DIR%" mkdir "%VICTORY_CACHE_DIR%"
+if not exist "%VICTORY_CACHE_DIR%" (
+  echo [ERROR] Could not create shader cache directory "%VICTORY_CACHE_DIR%". 1>&2
+  pause
+  exit /b 1
+)
+if not exist "%VICTORY_CACHE_DIR%\shaders" mkdir "%VICTORY_CACHE_DIR%\shaders"
+if not exist "%VICTORY_CACHE_DIR%\shaders" (
+  echo [ERROR] Could not create shader cache directory "%VICTORY_CACHE_DIR%\shaders". 1>&2
+  pause
+  exit /b 1
+)
+set "VICTORY_GAME_EXE=%VICTORY_GAME_DIR%\game_scarlett_master.exe"
+set "VICTORY_RUNNER=%runner%"
+set "VICTORY_PRECOMPILE_MARKER=%VICTORY_CACHE_DIR%\shaders\precompile-v1.complete"
+set "VICTORY_PRECOMPILE_EXPECTED=%VICTORY_CACHE_DIR%\shaders\precompile-%RANDOM%-%RANDOM%.tmp"
+rem The receipt records the last fully successful scan; it is not used to skip
+rem scanning because game data can add or change shader containers.
+powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; try { $gameHash=(Get-FileHash -LiteralPath $env:VICTORY_GAME_EXE -Algorithm SHA256).Hash; $runnerHash=(Get-FileHash -LiteralPath $env:VICTORY_RUNNER -Algorithm SHA256).Hash; $lines=@('VICTORY_SHADER_PRECOMPILE_V1',[IO.Path]::GetFullPath($env:VICTORY_GAME_DIR),$gameHash,[IO.Path]::GetFullPath($env:VICTORY_RUNNER),$runnerHash); [IO.File]::WriteAllLines($env:VICTORY_PRECOMPILE_EXPECTED,$lines,[Text.UTF8Encoding]::new($false)) } catch { exit 1 }"
+if errorlevel 1 (
+  del "%VICTORY_PRECOMPILE_EXPECTED%" >nul 2>&1
+  echo [ERROR] Could not prepare a reliable shader precompile receipt. 1>&2
+  pause
+  exit /b 1
+)
+rem Scan every launch: content-addressed cache hits are reused, while new game
+rem data and changed shader containers are discovered by their actual bytes.
+del "%VICTORY_PRECOMPILE_MARKER%" >nul 2>&1
+echo [VIctory LITE] Precompiling supported shader translations before first play.
+echo [VIctory LITE] Cached translations are reused; interrupted runs resume from completed entries.
+"%runner%" shaders "%VICTORY_GAME_DIR%"
+if errorlevel 1 (
+  del "%VICTORY_PRECOMPILE_EXPECTED%" >nul 2>&1
+  echo [VIctory LITE] Precompile was incomplete; the game will compile unseen shaders during play.
+  goto :precompile_done
+)
+move /y "%VICTORY_PRECOMPILE_EXPECTED%" "%VICTORY_PRECOMPILE_MARKER%" >nul
+if errorlevel 1 (
+  del "%VICTORY_PRECOMPILE_EXPECTED%" >nul 2>&1
+  echo [ERROR] Shader precompile completed, but its completion receipt could not be saved. 1>&2
+  pause
+  exit /b 1
+)
+echo [VIctory LITE] Translation summary above. Unsupported shaders, if any, are reported by hash.
+:precompile_done
+if defined VICTORY_PRECOMPILE_EXPECTED del "%VICTORY_PRECOMPILE_EXPECTED%" >nul 2>&1
+set "VICTORY_PIPELINE_BOOK=1"
+if exist "%VICTORY_CACHE_DIR%\shaders\pipelines\known-pipelines.bin" (
+  echo [VIctory LITE] Warming pipelines recorded during earlier runs.
+  "%runner%" warm --jobs 2
+  if errorlevel 1 echo [VIctory LITE] Some pipeline variants need compilation during play.
 )
 
 rem --- Display & Render Scale: 1080p output, 1280x720 3D scene ---

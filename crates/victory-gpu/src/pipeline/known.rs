@@ -123,27 +123,65 @@ pub(super) fn note(key: &str, shaders: &[Arc<Shader>], graphics: Option<&Graphic
 }
 
 /// Writes what was noted.
-fn flush() {
-    let Some(Some(book)) = BOOK.get() else { return };
+pub(super) fn flush() -> bool {
+    let Some(Some(book)) = BOOK.get() else { return true };
     let (dir, new, added) = {
         let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
         if book.added == 0 {
-            return;
+            return true;
         }
         (book.dir.clone(), std::mem::take(&mut book.new), std::mem::take(&mut book.added))
     };
-    for (file, bytes) in [SHADERS, PIPELINES].iter().zip(&new) {
+    let mut starts = [0u64; 2];
+    for (n, file) in [SHADERS, PIPELINES].iter().enumerate() {
+        let path = dir.join(file);
+        let start = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|f| f.metadata())
+            .map(|m| m.len());
+        match start {
+            Ok(len) => starts[n] = len,
+            Err(error) => {
+                tracing::warn!(%error, file, "title pipelines not written down");
+                requeue(book, new, added);
+                return false;
+            }
+        }
+    }
+    for (n, file) in [SHADERS, PIPELINES].iter().enumerate() {
         let written = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(dir.join(file))
-            .and_then(|mut f| f.write_all(bytes));
+            .and_then(|mut f| f.write_all(&new[n]));
         if let Err(e) = written {
             tracing::warn!(error = %e, file, "title pipelines not written down");
-            return;
+            for (n, file) in [SHADERS, PIPELINES].iter().enumerate() {
+                if let Err(restore) = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(dir.join(file))
+                    .and_then(|f| f.set_len(starts[n]))
+                {
+                    tracing::warn!(%restore, file, "could not roll back partial pipeline-book append");
+                }
+            }
+            requeue(book, new, added);
+            return false;
         }
     }
     tracing::info!(pipelines = added, "title pipelines written down");
+    true
+}
+
+fn requeue(book: &Mutex<Book>, mut pending: [Vec<u8>; 2], added: usize) {
+    let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
+    for (current, retry) in book.new.iter_mut().zip(&mut pending) {
+        retry.append(current);
+        std::mem::swap(current, retry);
+    }
+    book.added = book.added.saturating_add(added);
 }
 
 /// Calls `f` with each container's stage, hash, place and length; where the
@@ -204,6 +242,9 @@ pub fn fingerprint() -> String {
     h.update(&crate::shader_cache::translation());
     if let Some(host) = crate::host::host() {
         h.update(&host.driver().to_le_bytes());
+        for value in host.adapter_identity() {
+            h.update(&value.to_le_bytes());
+        }
     }
     h.finalize().to_hex()[..16].to_owned()
 }
@@ -237,12 +278,13 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         Some(bytes)
     };
     for n in which {
-        let Some(entry) = entries.get(n) else { continue };
         each(*n, None);
         let began = std::time::Instant::now();
-        let made = parse(entry, &mut read)
-            .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
-            .is_some();
+        let made = entries.get(n).is_some_and(|entry| {
+            parse(entry, &mut read)
+                .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
+                .is_some()
+        });
         each(*n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
     }
 }

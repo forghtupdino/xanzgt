@@ -1135,6 +1135,14 @@ impl Host {
         // SAFETY: a plain query.
         adapter.map_or(0, |a| unsafe { a.CheckInterfaceSupport(&IDXGIDevice::IID) }.unwrap_or(0))
     }
+
+    /// Stable adapter fields for caches that depend on the selected GPU.
+    pub(crate) fn adapter_identity(&self) -> [u32; 4] {
+        self.adapter
+            .as_ref()
+            .and_then(|adapter| unsafe { adapter.GetDesc1().ok() })
+            .map_or([0; 4], |desc| [desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision])
+    }
 }
 
 /// DXGI may return hardware for `EnumWarpAdapter` (notably under Proton).

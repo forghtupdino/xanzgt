@@ -93,7 +93,7 @@ impl Job {
 
 /// What a texture asked for here gets.
 pub(crate) enum Taken {
-    /// A job of its own, to be [`send`] once what follows it is added.
+    /// A newly claimed job.
     New(Arc<Job>),
     /// One already on its way, or that has run.
     Known(Arc<Job>),
@@ -103,6 +103,8 @@ static QUEUE: (Mutex<VecDeque<Arc<Job>>>, Condvar) = (Mutex::new(VecDeque::new()
 /// Those on their way, by host copy ([`HostTexture::serial`]).
 static ON_THEIR_WAY: Mutex<Vec<(u64, Arc<Job>)>> = Mutex::new(Vec::new());
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+/// Claims between changing a texture to PENDING and publishing its job.
+static CLAIMING: AtomicUsize = AtomicUsize::new(0);
 static LANDED: Condvar = Condvar::new();
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static QUEUED: AtomicUsize = AtomicUsize::new(0);
@@ -133,11 +135,27 @@ fn try_reserve_bytes(bytes: &AtomicU64, amount: u64, budget: u64) -> bool {
 
 /// Takes the first upload of `resource`'s levels from `first` on, `there` of
 /// whose bytes are mapped (`u64::MAX`: not known). `None`: the list's.
-pub(crate) fn take(resource: This, first: u32, there: u64) -> Option<Taken> {
-    if on() { claim(resource, first, there) } else { None }
+pub(crate) fn take(
+    resource: This,
+    first: u32,
+    there: u64,
+    before_send: impl FnOnce(&Arc<Job>),
+) -> Option<Taken> {
+    let taken = if on() { claim(resource, first, there) } else { None };
+    match &taken {
+        Some(Taken::New(job)) => {
+            let dispatch = SendOnDrop(job);
+            before_send(job);
+            drop(dispatch);
+        }
+        Some(Taken::Known(job)) => before_send(job),
+        None => {}
+    }
+    taken
 }
 
 fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
+    let mut claiming = Claiming::new();
     workers()?;
     let turned_down = || {
         STATS[4].fetch_add(1, Relaxed);
@@ -148,6 +166,7 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         let way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
         return way.iter().find(|(serial, _)| *serial == copy.serial).map(|(_, job)| Taken::Known(job.clone()));
     }
+    claiming.copy = Some(copy.clone());
     let most = if crate::residency::critical_commit() {
         16 << 20
     } else if crate::residency::limited_host_ram() {
@@ -171,17 +190,16 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
     if copy.ahead.compare_exchange(NONE, PENDING, Relaxed, Relaxed).is_err() {
         return turned_down();
     }
+    claiming.owns_pending = true;
     super::PICKING.set(Some(there));
     let staging = super::staging(resource, &copy, first);
     super::PICKING.set(None);
     let Some(staging) = staging.filter(|s| {
         !s.on_demand && s.first == s.level0 && !s.uploaded.load(Relaxed) && s.once.load(Relaxed)
     }) else {
-        copy.ahead.store(LISTED, Relaxed);
         return turned_down();
     };
     if !try_reserve_bytes(&BYTES, staging.read as u64, most) {
-        copy.ahead.store(LISTED, Relaxed);
         return turned_down();
     }
     if super::no_wait() && super::fill_unlocked() {
@@ -192,11 +210,13 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
         way.push((job.copy.serial, job.clone()));
         IN_FLIGHT.store(way.len(), std::sync::atomic::Ordering::Release);
+        claiming.owns_pending = false;
+        LANDED.notify_all();
     }
     Some(Taken::New(job))
 }
 
-/// Sends a job of [`take`] on its way.
+/// Sends a newly claimed job to a copy worker.
 pub(crate) fn send(job: &Arc<Job>) {
     let mut queue = QUEUE.0.lock().unwrap_or_else(|e| e.into_inner());
     queue.push_back(job.clone());
@@ -205,22 +225,24 @@ pub(crate) fn send(job: &Arc<Job>) {
     QUEUE.1.notify_one();
 }
 
+/// Ensures a newly claimed job is sent even if callback setup unwinds.
+struct SendOnDrop<'a>(&'a Arc<Job>);
+
+impl Drop for SendOnDrop<'_> {
+    fn drop(&mut self) {
+        send(self.0);
+    }
+}
+
 /// Waits until every upload currently on its way here has finished copying
 /// and run its completion callbacks (queuing slot flips into `FLIPS`).
 /// Returns how many jobs were waited for.
 pub(crate) fn drain() -> usize {
-    if IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire) == 0 {
-        return 0;
-    }
-    let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
+    let way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
     let waiting = way.len();
-    let started = std::time::Instant::now();
-    while !way.is_empty() && started.elapsed().as_millis() < 2000 {
-        way = LANDED
-            .wait_timeout(way, std::time::Duration::from_millis(50))
-            .unwrap_or_else(|e| e.into_inner())
-            .0;
-    }
+    let _way = wait_while(&LANDED, way, |way| {
+        !way.is_empty() || CLAIMING.load(std::sync::atomic::Ordering::Acquire) != 0
+    });
     waiting
 }
 
@@ -231,11 +253,49 @@ pub(crate) fn listed(copy: &HostTexture) {
         return;
     }
     STATS[5].fetch_add(1, Relaxed);
-    let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
-    let started = std::time::Instant::now();
-    while way.iter().any(|(serial, _)| *serial == copy.serial) && started.elapsed().as_millis() < 1000 {
-        way = LANDED.wait_timeout(way, std::time::Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
+    let way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
+    let _way = wait_while(&LANDED, way, |_| copy.ahead.load(Relaxed) == PENDING);
+}
+
+struct Claiming {
+    copy: Option<Arc<HostTexture>>,
+    owns_pending: bool,
+}
+
+impl Claiming {
+    fn new() -> Claiming {
+        let _way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
+        CLAIMING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Claiming { copy: None, owns_pending: false }
     }
+}
+
+impl Drop for Claiming {
+    fn drop(&mut self) {
+        let _way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
+        if self.owns_pending
+            && let Some(copy) = &self.copy
+            && copy.ahead.load(Relaxed) == PENDING
+        {
+            copy.ahead.store(LISTED, Relaxed);
+        }
+        CLAIMING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        LANDED.notify_all();
+    }
+}
+
+/// Waits until `condition` is false, tolerating spurious notifications and
+/// poisoned mutexes. Callers hold the same lock used by `notify_all`, so a
+/// completion cannot be lost between checking the condition and sleeping.
+fn wait_while<'a, T>(
+    changed: &Condvar,
+    mut guard: std::sync::MutexGuard<'a, T>,
+    mut condition: impl FnMut(&T) -> bool,
+) -> std::sync::MutexGuard<'a, T> {
+    while condition(&guard) {
+        guard = changed.wait(guard).unwrap_or_else(|error| error.into_inner());
+    }
+    guard
 }
 
 /// The copy queue and its threads, made on first use.
@@ -695,5 +755,95 @@ mod tests {
         assert!(drain() >= 1);
         assert!(ran.load(std::sync::atomic::Ordering::Acquire), "job.then callback must run before drain() returns");
         assert_eq!(drain(), 0);
+    }
+
+    #[test]
+    fn listed_copy_wait_does_not_abandon_after_the_old_one_second_timeout() {
+        use std::sync::mpsc;
+
+        let pending = Arc::new((Mutex::new(()), Condvar::new(), AtomicU8::new(PENDING)));
+        let waiting = pending.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let (lock, changed, state) = &*waiting;
+            let guard = lock.lock().unwrap();
+            started_tx.send(()).unwrap();
+            let _guard = wait_while(changed, guard, |_| state.load(Relaxed) == PENDING);
+            done_tx.send(()).unwrap();
+        });
+
+        started_rx.recv().unwrap();
+        // A notification without a state change must not release the waiter.
+        pending.1.notify_all();
+        let stayed_pending = done_rx.recv_timeout(std::time::Duration::from_millis(1100)).is_err();
+        {
+            let _guard = pending.0.lock().unwrap();
+            pending.2.store(LISTED, Relaxed);
+        }
+        pending.1.notify_all();
+        done_rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+        waiter.join().unwrap();
+        assert!(stayed_pending, "a pending copy must not be abandoned after the old one-second timeout");
+    }
+
+    #[test]
+    fn bake_drain_does_not_abandon_after_the_old_two_second_timeout() {
+        use std::sync::mpsc;
+
+        let pending = Arc::new((Mutex::new(vec![()]), Condvar::new()));
+        let waiting = pending.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let (lock, changed) = &*waiting;
+            let guard = lock.lock().unwrap();
+            started_tx.send(()).unwrap();
+            let _guard = wait_while(changed, guard, |pending| !pending.is_empty());
+            done_tx.send(()).unwrap();
+        });
+
+        started_rx.recv().unwrap();
+        pending.1.notify_all();
+        let stayed_pending = done_rx.recv_timeout(std::time::Duration::from_millis(2100)).is_err();
+        pending.0.lock().unwrap().clear();
+        pending.1.notify_all();
+        done_rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+        waiter.join().unwrap();
+        assert!(stayed_pending, "bake drain must not report completion before its jobs land");
+    }
+
+    #[test]
+    fn bake_drain_waits_for_a_claim_before_its_job_is_registered() {
+        use std::sync::mpsc;
+
+        let claiming = Arc::new((
+            Mutex::new(Vec::<()>::new()),
+            Condvar::new(),
+            std::sync::atomic::AtomicUsize::new(1),
+        ));
+        let waiting = claiming.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let (lock, changed, active) = &*waiting;
+            let guard = lock.lock().unwrap();
+            started_tx.send(()).unwrap();
+            let _guard = wait_while(changed, guard, |way| {
+                !way.is_empty() || active.load(std::sync::atomic::Ordering::Acquire) != 0
+            });
+            done_tx.send(()).unwrap();
+        });
+
+        started_rx.recv().unwrap();
+        let stayed_pending = done_rx.recv_timeout(std::time::Duration::from_millis(2100)).is_err();
+        {
+            let _guard = claiming.0.lock().unwrap();
+            claiming.2.store(0, std::sync::atomic::Ordering::Release);
+        }
+        claiming.1.notify_all();
+        done_rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+        waiter.join().unwrap();
+        assert!(stayed_pending, "bake drain must include claims not yet present in the job list");
     }
 }
