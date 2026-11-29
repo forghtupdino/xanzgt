@@ -84,21 +84,27 @@ if not exist "%runner%" (
 
 :have_runner
 if not defined VICTORY_CACHE_DIR set "VICTORY_CACHE_DIR=%LOCALAPPDATA%\VIctory\cache-pareto"
-if not exist "%VICTORY_CACHE_DIR%" (
-  echo [VIctory LITE] Notice: shader cache at "%VICTORY_CACHE_DIR%" does not exist yet.
-  echo [VIctory LITE] The first launch translates shaders on demand - expect a black screen
-  echo [VIctory LITE] for several minutes while audio plays until Mesh Shaders compile.
-  echo [VIctory LITE] Tip: precompile first with: "%runner%" shaders "%VICTORY_GAME_DIR%"
+if not defined VICTORY_PRECOMPILE_SHADERS set "VICTORY_PRECOMPILE_SHADERS=1"
+if /i not "%VICTORY_PRECOMPILE_SHADERS%"=="0" if not exist "%VICTORY_CACHE_DIR%\shaders" (
+  echo [VIctory LITE] Precompiling supported shader translations before first play.
+  echo [VIctory LITE] This can take several minutes on a cold cache.
+  "%runner%" shaders "%VICTORY_GAME_DIR%"
+  if errorlevel 1 (
+    echo [ERROR] Shader precompile failed. Fix the reported error or set VICTORY_PRECOMPILE_SHADERS=0 to continue without it. 1>&2
+    pause
+    exit /b 1
+  )
+  echo [VIctory LITE] Translation summary above. Unsupported shaders, if any, are reported by hash.
 )
 
-rem --- Display & Render Scale: 1080p native menus/loading, 960x540 3D scene ---
+rem --- Display & Render Scale: 1080p output, 1280x720 3D scene ---
 if not defined VICTORY_DISPLAY_MODE set "VICTORY_DISPLAY_MODE=1920x1080"
-if not defined VICTORY_RENDER_SCALE set "VICTORY_RENDER_SCALE=0.5"
+if not defined VICTORY_RENDER_SCALE set "VICTORY_RENDER_SCALE=0.667"
 if not defined VICTORY_OWN_UPSCALER set "VICTORY_OWN_UPSCALER=1"
 
 rem --- 4 GB VRAM & 16 GB RAM Budget / Fragmentation Control ---
-if not defined VICTORY_TEXTURE_MAX_DIM set "VICTORY_TEXTURE_MAX_DIM=512"
-if not defined VICTORY_TEXTURE_MAX_DIM_AUX set "VICTORY_TEXTURE_MAX_DIM_AUX=256"
+if not defined VICTORY_TEXTURE_MAX_DIM set "VICTORY_TEXTURE_MAX_DIM=1024"
+if not defined VICTORY_TEXTURE_MAX_DIM_AUX set "VICTORY_TEXTURE_MAX_DIM_AUX=512"
 if not defined VICTORY_TEXTURE_DROP_MIPS set "VICTORY_TEXTURE_DROP_MIPS=0"
 if not defined VICTORY_TEXTURE_PRESSURE_CAP set "VICTORY_TEXTURE_PRESSURE_CAP=1"
 if not defined VICTORY_TEXTURE_ROOM_PERCENT set "VICTORY_TEXTURE_ROOM_PERCENT=94"
@@ -134,7 +140,7 @@ if not defined VICTORY_MAP_THREADS set "VICTORY_MAP_THREADS=auto"
 if not defined VICTORY_UPLOAD_AHEAD set "VICTORY_UPLOAD_AHEAD=1"
 if not defined VICTORY_SHOW_AFTER set "VICTORY_SHOW_AFTER=1"
 if not defined VICTORY_LEVELS_ON_DEMAND set "VICTORY_LEVELS_ON_DEMAND=0"
-if not defined VICTORY_TEXTURE_NO_WAIT set "VICTORY_TEXTURE_NO_WAIT=1"
+if not defined VICTORY_TEXTURE_NO_WAIT set "VICTORY_TEXTURE_NO_WAIT=0"
 if not defined VICTORY_TEXTURE_BACK set "VICTORY_TEXTURE_BACK=1"
 
 rem --- Pipeline, Submission & Non-RT GPU Stability ---
@@ -154,7 +160,7 @@ if not defined VICTORY_INDIRECT_WINDOW set "VICTORY_INDIRECT_WINDOW=1"
 if not defined VICTORY_RELAY_COPY set "VICTORY_RELAY_COPY=1"
 if not defined VICTORY_INDIRECT_BATCH set "VICTORY_INDIRECT_BATCH=2"
 if not defined VICTORY_CARD_AWAKE set "VICTORY_CARD_AWAKE=1"
-if not defined VICTORY_MAX_ANISO set "VICTORY_MAX_ANISO=4"
+if not defined VICTORY_MAX_ANISO set "VICTORY_MAX_ANISO=16"
 if not defined VICTORY_WC_NO_BACK set "VICTORY_WC_NO_BACK=1"
 if not defined VICTORY_WC_NO_BACK_MIN_KB set "VICTORY_WC_NO_BACK_MIN_KB=1024"
 if not defined VICTORY_THIN set "VICTORY_THIN=1"
@@ -177,7 +183,7 @@ if not defined VICTORY_AMBIENT_AIR set "VICTORY_AMBIENT_AIR=2.0"
 if not defined VICTORY_AMBIENT_MOST set "VICTORY_AMBIENT_MOST=3"
 if not defined VICTORY_AMBIENT_SPECULAR set "VICTORY_AMBIENT_SPECULAR=1.0"
 if not defined VICTORY_SHADOW_LIFT set "VICTORY_SHADOW_LIFT=0.8"
-if not defined VICTORY_SHARPEN set "VICTORY_SHARPEN=0.55"
+if not defined VICTORY_SHARPEN set "VICTORY_SHARPEN=0"
 
 if not defined VICTORY_LOG if not defined RUST_LOG set "VICTORY_LOG=warn"
 
