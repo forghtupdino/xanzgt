@@ -62,6 +62,12 @@ $env:VICTORY_GAME_DIR = 'D:\Games\MyDump'
 .\target\release\victory.exe shaders "$env:VICTORY_GAME_DIR"
 ```
 
+## Runtime diagnostics and repeatable comparisons
+
+The window caption reports FPS, average frame time and draws per frame. Runtime logs add present-frame p50/p95, submission and GPU wait time, pipeline worker count/activity/CPU time, and shader-cache hits/misses plus cumulative shader translation time. Every five seconds the GPU log also samples copy-ahead queue depth and bytes, texture upload/detile failures, WDDM adapter local/shared memory use, and Windows physical/commit headroom. WDDM usage is adapter-wide (all processes), while process-level measurements should be taken separately.
+
+For an A/B comparison, use the same release build settings, game version, save, display mode, scene route and cache state; run one cold-cache pair and one warm-cache pair, and compare multiple steady-state intervals after the opening load. Keep the runtime log and note the GPU driver, resolution and launcher options with each run. This checkout does not include game files or a benchmark scene, so FPS and memory claims need measurements from the user's own authorized game copy.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
