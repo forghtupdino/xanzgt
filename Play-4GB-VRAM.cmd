@@ -218,8 +218,15 @@ if not defined VICTORY_HELPER_PRIORITY set "VICTORY_HELPER_PRIORITY=1"
 if not defined VICTORY_RAW_VIEW_CLAMP set "VICTORY_RAW_VIEW_CLAMP=1"
 if not defined VICTORY_PANEL set "VICTORY_PANEL=1"
 if not defined VICTORY_VRAM_STATS set "VICTORY_VRAM_STATS=1"
-rem Decal defrag + heat-haze + 41 bvh_skinning + 4 RT light-probe passes (from Dathinel/victory-4gb)
-if not defined VICTORY_SKIP_PIPELINES set "VICTORY_SKIP_PIPELINES=02384a60fda6f2d0,731a39171b568298,6b39336022e5e663,81dc252c4d183e30,ced45910ad577dcb,2cb480030989538a,207bf7d2f14a87e6,3cf39f4495b908d0,c7aef9c89f12051f,cb90a66c7fe122aa,96d1ef386a0ddcfb,ca2c77616107b128,822e62ded676ef45,c7213dc64c67638b,d28b4922384831fe,cd34b8dd52ee5c0c,9db486cee396e315,82a2ad6d07417d36,827b309e779552d7,90a0692af4320129,9ffcaff533995118,904e7a51e3fab26c,b8e420aac4197681,dd24ff46af3ae6ee,60b09004fef7f2f1,8f9eb68d0c6dd5cf,71ab19b0a4669299,d3022ba8427bc72c,77edaab306206e9a,4518151afe8c6c09,c968414adaaeb93d,e06a21f3cea46973,b5a672a450b321e2,f16876929fa64f9f,878933b499cfa14d,75bd00da58a1615c,023439f44041b689,aff8936db59182b7,a567b9ef845fb680,409e2cddc90b6d0d,952fd529dd779b27,1a77e876755eff12,64fe9fa3cb71d57f,ce33eeaaf36bce05,cfd83392ec9ae408,3592426e3e9142d8,4a1a6cda9de2974b,14264103296aa43a"
+rem Render all title passes by default. Opt into measured pass skips only when
+rem explicitly requested; skipped passes include decal, heat-haze and BVH work.
+if not defined VICTORY_SKIP_PIPELINES (
+  if /i "%VICTORY_PIPELINE_PROFILE%"=="performance" (
+    set "VICTORY_SKIP_PIPELINES=02384a60fda6f2d0,731a39171b568298,6b39336022e5e663,81dc252c4d183e30,ced45910ad577dcb,2cb480030989538a,207bf7d2f14a87e6,3cf39f4495b908d0,c7aef9c89f12051f,cb90a66c7fe122aa,96d1ef386a0ddcfb,ca2c77616107b128,822e62ded676ef45,c7213dc64c67638b,d28b4922384831fe,cd34b8dd52ee5c0c,9db486cee396e315,82a2ad6d07417d36,827b309e779552d7,90a0692af4320129,9ffcaff533995118,904e7a51e3fab26c,b8e420aac4197681,dd24ff46af3ae6ee,60b09004fef7f2f1,8f9eb68d0c6dd5cf,71ab19b0a4669299,d3022ba8427bc72c,77edaab306206e9a,4518151afe8c6c09,c968414adaaeb93d,e06a21f3cea46973,b5a672a450b321e2,f16876929fa64f9f,878933b499cfa14d,75bd00da58a1615c,023439f44041b689,aff8936db59182b7,a567b9ef845fb680,409e2cddc90b6d0d,952fd529dd779b27,1a77e876755eff12,64fe9fa3cb71d57f,ce33eeaaf36bce05,cfd83392ec9ae408,3592426e3e9142d8,4a1a6cda9de2974b,14264103296aa43a"
+  ) else (
+    set "VICTORY_SKIP_PIPELINES=none"
+  )
+)
 
 rem --- Non-RT Lighting / Dynamic Day-Night Ambient & CAS Sharpening ---
 if not defined VICTORY_AMBIENT set "VICTORY_AMBIENT=1.0"
@@ -232,7 +239,9 @@ if not defined VICTORY_AMBIENT_SPECULAR set "VICTORY_AMBIENT_SPECULAR=1.0"
 if not defined VICTORY_SHADOW_LIFT set "VICTORY_SHADOW_LIFT=0.8"
 if not defined VICTORY_SHARPEN set "VICTORY_SHARPEN=0"
 
-if not defined VICTORY_LOG if not defined RUST_LOG set "VICTORY_LOG=warn"
+rem Keep the periodic GPU, upload, worker, and memory-pressure reports visible.
+rem Use VICTORY_LOG=warn to silence them; a user-supplied RUST_LOG still wins.
+if not defined VICTORY_LOG if not defined RUST_LOG set "VICTORY_LOG=info"
 
 echo [VIctory LITE] Launching "%runner%" ...
 "%runner%" run "%VICTORY_GAME_DIR%\game_scarlett_master.exe" --console series-s --execute
